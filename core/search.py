@@ -15,6 +15,7 @@ import os
 import re
 import html
 import time
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -26,7 +27,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 HEADERS = {"User-Agent": UA, "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.5"}
 TIMEOUT = 6                       # giây cho mỗi lần gọi mạng
-SEARCH_BUDGET = float(os.getenv("SEARCH_BUDGET", "12"))   # tổng giây tối đa cho giai đoạn tìm kiếm
+SEARCH_BUDGET = float(os.getenv("SEARCH_BUDGET", "20"))   # tổng giây tối đa cho giai đoạn tìm kiếm
 
 NEWS_DOMAINS = [
     "dantri.com.vn", "tuoitre.vn", "vnexpress.net", "thanhnien.vn", "vietnamnet.vn",
@@ -95,37 +96,51 @@ def _is_relevant(query, results):
     return any(len(words & set(norm_key(f"{r['title']} {r['snippet']}"))) >= need for r in results)
 
 
+def _search_tavily(q, n=10):
+    """Tavily Search API (cần biến môi trường TAVILY_API_KEY)."""
+    key = os.getenv("TAVILY_API_KEY")
+    if not key:
+        return None
+    site = re.search(r"site:(\S+)", q)
+    payload = {"query": re.sub(r"site:\S+", "", q).replace('"', "").strip(),
+               "max_results": min(n, 20), "search_depth": "basic"}
+    if site:
+        payload["include_domains"] = [site.group(1)]
+    r = requests.post("https://api.tavily.com/search", json=payload,
+                      headers={"Authorization": f"Bearer {key}"}, timeout=TIMEOUT)
+    r.raise_for_status()
+    return [{"url": it["url"], "title": it.get("title", ""), "snippet": it.get("content", "")}
+            for it in r.json().get("results", [])]
+
+
+DDGS_ENGINES = ("bing", "brave", "duckduckgo", "google", "yahoo", "mojeek", "yandex")
+
+
 def _search_ddgs(q, n=10):
-    """Thư viện ddgs: thử lần lượt nhiều nguồn (Bing, Brave, Yahoo, Google, DuckDuckGo)
-    vì IP máy chủ đám mây (Codespaces...) hay bị DuckDuckGo từ chối."""
+    """Thư viện ddgs: hỏi nhiều công cụ tìm kiếm cùng lúc rồi gộp kết quả
+    (IP máy chủ đám mây hay bị một số công cụ từ chối)."""
     try:
         from ddgs import DDGS
     except ImportError:
-        try:
-            from duckduckgo_search import DDGS
-        except ImportError:
-            return None
-    last_err = None
-    for backend in ("bing", "brave", "duckduckgo"):
-        for region in ("vn-vi",):
+        return None
+
+    def one(engine):
+        res = DDGS(timeout=6).text(q, region="vn-vi", max_results=n, backend=engine)
+        out = [{"url": x.get("href") or x.get("url"), "title": x.get("title", ""),
+                "snippet": x.get("body", "")} for x in (res or []) if (x.get("href") or x.get("url"))]
+        return out if _is_relevant(q, out) else []
+
+    merged, errors = {}, []
+    with ThreadPoolExecutor(max_workers=len(DDGS_ENGINES)) as ex:
+        for fut in [ex.submit(one, e) for e in DDGS_ENGINES]:
             try:
-                res = DDGS(timeout=6).text(q, region=region, max_results=n, backend=backend)
-            except TypeError:                     # bản cũ không có tham số backend/timeout
-                try:
-                    res = DDGS().text(q, region=region, max_results=n)
-                except Exception as e:
-                    last_err = e
-                    continue
+                for r in fut.result():
+                    merged.setdefault(r["url"], r)
             except Exception as e:
-                last_err = e
-                continue
-            out = [{"url": x.get("href") or x.get("url"), "title": x.get("title", ""),
-                    "snippet": x.get("body", "")} for x in (res or []) if (x.get("href") or x.get("url"))]
-            if out and _is_relevant(q, out):
-                return out
-    if last_err:
-        raise last_err
-    return []
+                errors.append(e)
+    if not merged and errors:
+        raise errors[-1]
+    return list(merged.values())
 
 
 def _search_ddg_html(q, n=10):
@@ -149,21 +164,23 @@ def _search_ddg_html(q, n=10):
 
 
 def web_search(query, n=10, log=None):
-    """Thử lần lượt các backend, trả về list {url,title,snippet}."""
-    errors = []
-    for name, fn in (("google_cse", _search_google_cse), ("ddgs", _search_ddgs),
-                     ("ddg_html", _search_ddg_html)):
+    """Hỏi tất cả các nguồn và gộp kết quả, trả về (list {url,title,snippet}, tên các nguồn)."""
+    errors, merged, used = [], {}, []
+    for name, fn in (("tavily", _search_tavily), ("google_cse", _search_google_cse),
+                     ("ddgs", _search_ddgs), ("ddg_html", _search_ddg_html)):
+        if name == "ddg_html" and merged:   # chỉ dùng làm dự phòng
+            continue
         try:
             res = fn(query, n)
             if res:
-                return res, name
-            if res is None:
-                continue
+                used.append(name)
+                for r in res:
+                    merged.setdefault(r["url"], r)
         except Exception as e:  # mạng lỗi, bị chặn, hết hạn mức...
             errors.append(f"{name}: {type(e).__name__}: {str(e)[:80]}")
     if log is not None:
         log.extend(e for e in errors if e not in log)
-    return [], None
+    return list(merged.values()), "+".join(used) or None
 
 
 # ----------------------------------------------------------------- tải & kiểm chứng trang
