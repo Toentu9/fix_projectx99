@@ -58,9 +58,13 @@ def analyze_image(data):
 
 
 def show_links(links):
-    if not links["results"]:
-        st.info("Chưa có kết quả tìm kiếm.")
-    for i, r in enumerate(links["results"]):
+    results = [r for r in links["results"] if r["score"] >= 0.25]
+    if not results:
+        st.warning("Không tìm thấy bài báo phù hợp.")
+    with st.expander("Truy vấn đã dùng"):
+        st.text("\n".join(links["queries"]) or "(không có)")
+        st.text(f"Nguồn tìm kiếm: {links['backend'] or 'không có'}")
+    for i, r in enumerate(results):
         with st.container(border=True):
             if i == 0 and links["best"]:
                 st.success("Khớp nhất")
