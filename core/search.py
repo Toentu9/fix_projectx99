@@ -14,6 +14,7 @@ GOOGLE_CSE_ID) -> thư viện `ddgs` -> DuckDuckGo HTML. Cần có Internet.
 import os
 import re
 import html
+import time
 from difflib import SequenceMatcher
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -24,7 +25,8 @@ from .article import SOURCES, norm_key, token_sim, strip_accents
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 HEADERS = {"User-Agent": UA, "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.5"}
-TIMEOUT = 10
+TIMEOUT = 6                       # giây cho mỗi lần gọi mạng
+SEARCH_BUDGET = float(os.getenv("SEARCH_BUDGET", "12"))   # tổng giây tối đa cho giai đoạn tìm kiếm
 
 NEWS_DOMAINS = [
     "dantri.com.vn", "tuoitre.vn", "vnexpress.net", "thanhnien.vn", "vietnamnet.vn",
@@ -97,11 +99,11 @@ def _search_ddgs(q, n=10):
         except ImportError:
             return None
     last_err = None
-    for backend in ("bing", "brave", "yahoo", "google", "duckduckgo"):
-        for region in ("vn-vi", "wt-wt"):
+    for backend in ("bing", "brave", "duckduckgo"):
+        for region in ("vn-vi",):
             try:
-                res = DDGS().text(q, region=region, max_results=n, backend=backend)
-            except TypeError:                     # bản cũ không có tham số backend
+                res = DDGS(timeout=6).text(q, region=region, max_results=n, backend=backend)
+            except TypeError:                     # bản cũ không có tham số backend/timeout
                 try:
                     res = DDGS().text(q, region=region, max_results=n)
                 except Exception as e:
@@ -153,7 +155,7 @@ def web_search(query, n=10, log=None):
         except Exception as e:  # mạng lỗi, bị chặn, hết hạn mức...
             errors.append(f"{name}: {type(e).__name__}: {str(e)[:80]}")
     if log is not None:
-        log.extend(errors)
+        log.extend(e for e in errors if e not in log)
     return [], None
 
 
@@ -218,7 +220,7 @@ def candidates_from_page_url(url_info, source):
 
 
 # ----------------------------------------------------------------- hàm chính
-def find_article_links(article, keywords, verify=True, max_verify=4, use_network=True):
+def find_article_links(article, keywords, verify=True, max_verify=2, use_network=True):
     """
     article : dict từ core.article.parse_article
     keywords: dict từ core.keywords.extract_keywords
@@ -257,7 +259,14 @@ def find_article_links(article, keywords, verify=True, max_verify=4, use_network
 
     # ---- 2. gom kết quả
     pool, backend = {}, None
+    t_start = time.time()
     for q in queries:
+        elapsed = time.time() - t_start
+        # Hết ngân sách thời gian, hoặc đã có đủ kết quả sau 2 truy vấn -> dừng để trả lời nhanh
+        if elapsed > SEARCH_BUDGET or (len(pool) >= 5 and len(pool) and queries.index(q) >= 2):
+            if elapsed > SEARCH_BUDGET and not pool:
+                notes.append("Dừng tìm kiếm sớm vì quá thời gian (công cụ tìm kiếm có thể đang chặn máy chủ).")
+            break
         res, b = web_search(q, 10, notes)
         backend = backend or b
         for r in res:
