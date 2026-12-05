@@ -170,7 +170,7 @@ def run_ocr(img_bgr):
 
     oriented, info = pick_orientation(gray)
     # chỉnh nghiêng lần nữa sau khi đã đúng hướng (loại sai số còn lại)
-    a2 = estimate_skew(oriented, max_angle=4.0)
+    a2 = estimate_skew(oriented, max_angle=15.0)
     if abs(a2) > 0.2:
         oriented = rotate_small(oriented, a2)
     info["skew"] = round(angle + a2, 2)
