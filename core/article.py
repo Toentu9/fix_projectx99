@@ -107,7 +107,7 @@ KNOWN_DOMAINS = [d for d, _ in SOURCES.values()]
 def find_url_text(gray):
     """OCR dải chân trang, gom các dòng giống URL (có thể bị tách thành 2 dòng)."""
     parts = []
-    for y0 in (0.88, 0.80):
+    for y0 in (0.88, 0.80, 0.65):
         for ln in ocr_strip(gray, y0, 1.0, scale=1.5, psm=6):
             low = ln.lower()
             long_digits = len(re.sub(r"\D", "", low)) >= 10
@@ -148,6 +148,10 @@ def parse_url(url_text):
     path = t.split(host, 1)[1] if host and host in t else t
     path = path.strip("/")
     out["kind"] = "print" if "print" in path else "article"
+    # Link bản in "print-<17 số>.htm" là của Dân trí (nhận được cả khi tên miền bị cắt mất)
+    pm = re.search(r"print-(20\d{15})\.?htm", t)
+    if pm and not out["domain"]:
+        out["domain"] = "dantri.com.vn"
     # ID = dãy số cuối đường dẫn
     path = re.sub(r"(?<=\d)[ .,](?=\d)", "", path)
     digs = re.findall(r"\d[\d]*", path)
@@ -388,6 +392,11 @@ def parse_article(lines, gray):
     title = re.split(r"\s*[|¦]\s*", title)[0].strip()
     title = _fix_with_vocab(title, vocab)
     header = _fix_with_vocab(header, vocab) if header else header
+
+    # chú thích ảnh "(Ảnh: ...)" không phải tiêu đề
+    if re.search(r"\(\s*[ảẢaA]nh\s*:", title):
+        title, title_conf = "", 0.0
+        title_lines = None
 
     # thân bài: các dòng đủ dài, conf tốt, nằm dưới tiêu đề
     t_bottom = max((l["bottom"] for l in (title_lines or [])), default=0)
