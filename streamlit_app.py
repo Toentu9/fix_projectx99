@@ -110,6 +110,24 @@ if problem:
     st.error(problem)
     st.stop()
 
+# Đọc API key từ Secrets (kể cả khi lỡ đặt trong một mục [..]) và báo trạng thái
+def load_key(name):
+    try:
+        value = st.secrets.get(name) or next(
+            (v[name] for v in st.secrets.values() if hasattr(v, "keys") and name in v), None)
+    except Exception:   # chưa có Secrets
+        value = None
+    if value:
+        os.environ[name] = str(value).strip()
+    return bool(os.getenv(name))
+
+
+found = [n for n in ("SERPER_API_KEY", "TAVILY_API_KEY") if load_key(n)]
+if found:
+    st.caption("Đã nhận API key: " + ", ".join(found))
+else:
+    st.warning("Chưa có SERPER_API_KEY trong Secrets nên app chỉ dùng được nguồn miễn phí.")
+
 file = st.file_uploader("Chọn ảnh", type=["jpg", "jpeg", "png", "webp"])
 do_search = st.checkbox("Tìm link bài báo (cần Internet)", value=True)
 do_verify = st.checkbox("Mở thử link để kiểm chứng", value=True)
