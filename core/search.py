@@ -87,6 +87,8 @@ def _search_google_cse(q, n=10):
 
 
 def _search_ddgs(q, n=10):
+    """Thư viện ddgs: thử lần lượt nhiều nguồn (Bing, Brave, Yahoo, Google, DuckDuckGo)
+    vì IP máy chủ đám mây (Codespaces...) hay bị DuckDuckGo từ chối."""
     try:
         from ddgs import DDGS
     except ImportError:
@@ -94,10 +96,27 @@ def _search_ddgs(q, n=10):
             from duckduckgo_search import DDGS
         except ImportError:
             return None
-    with DDGS() as d:
-        res = d.text(q, region="vn-vi", max_results=n)
-    return [{"url": x.get("href") or x.get("url"), "title": x.get("title", ""),
-             "snippet": x.get("body", "")} for x in (res or []) if (x.get("href") or x.get("url"))]
+    last_err = None
+    for backend in ("bing", "brave", "yahoo", "google", "duckduckgo"):
+        for region in ("vn-vi", "wt-wt"):
+            try:
+                res = DDGS().text(q, region=region, max_results=n, backend=backend)
+            except TypeError:                     # bản cũ không có tham số backend
+                try:
+                    res = DDGS().text(q, region=region, max_results=n)
+                except Exception as e:
+                    last_err = e
+                    continue
+            except Exception as e:
+                last_err = e
+                continue
+            out = [{"url": x.get("href") or x.get("url"), "title": x.get("title", ""),
+                    "snippet": x.get("body", "")} for x in (res or []) if (x.get("href") or x.get("url"))]
+            if out:
+                return out
+    if last_err:
+        raise last_err
+    return []
 
 
 def _search_ddg_html(q, n=10):
