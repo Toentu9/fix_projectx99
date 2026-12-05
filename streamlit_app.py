@@ -7,6 +7,7 @@ import io
 import os
 import threading
 import time
+from urllib.parse import quote_plus
 
 # Đặt trước khi gọi Tesseract: tránh các tiến trình OCR song song tranh nhau CPU
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
@@ -55,6 +56,18 @@ def analyze_image(data):
     text = "\n".join(l["text"] for l in ocr["lines"] if l["conf"] >= 60 and len(l["text"]) > 2)
     return {"page": ocr["image"], "info": ocr["info"], "art": art, "kw": kw,
             "text": text, "seconds": seconds}
+
+
+def manual_search(title):
+    """Nút mở trang tìm kiếm trên trình duyệt của người dùng (không bị chặn IP máy chủ)."""
+    if not title:
+        return
+    q = quote_plus(title)
+    st.caption("Tìm thủ công theo tiêu đề:")
+    cols = st.columns(3)
+    cols[0].link_button("Google", f"https://www.google.com/search?q={q}")
+    cols[1].link_button("Bing", f"https://www.bing.com/search?q={q}")
+    cols[2].link_button("Cốc Cốc", f"https://coccoc.com/search?query={q}")
 
 
 def show_links(links):
@@ -117,6 +130,7 @@ art = res["art"]
 if links is not None:
     st.subheader("Link bài báo liên quan nhất")
     show_links(links)
+    manual_search(art["title"])
 
 st.subheader("Từ khóa chính")
 st.text(", ".join(k["keyword"] for k in res["kw"]["keywords"]) or "(không có)")
