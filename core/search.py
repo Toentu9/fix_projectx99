@@ -1,0 +1,312 @@
+"""
+Tìm link bài báo gốc khớp nhất với nội dung ảnh.
+
+Nguồn bằng chứng (từ mạnh tới yếu):
+  1. URL/ID in ngay trên trang báo (chân trang) -> dựng link in + link gốc, rồi kiểm chứng
+  2. Tìm kiếm web bằng tiêu đề (ưu tiên đúng tên miền báo), rồi chấm điểm kết quả:
+       độ giống tiêu đề + độ phủ từ khóa + tên miền + ID giống ID trên trang
+  3. Mở thử các link điểm cao nhất, so tiêu đề thật + nội dung trang với văn bản OCR
+     (đây là bước làm cho kết quả "đúng nhất" thay vì chỉ "gần giống")
+
+Backend tìm kiếm (tự chọn theo thứ tự): Google Programmable Search (nếu có GOOGLE_API_KEY +
+GOOGLE_CSE_ID) -> thư viện `ddgs` -> DuckDuckGo HTML. Cần có Internet.
+"""
+import os
+import re
+import html
+from difflib import SequenceMatcher
+from urllib.parse import urlparse, parse_qs, unquote
+
+import requests
+
+from .article import SOURCES, norm_key, token_sim, strip_accents
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+HEADERS = {"User-Agent": UA, "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.5"}
+TIMEOUT = 10
+
+NEWS_DOMAINS = [
+    "dantri.com.vn", "tuoitre.vn", "vnexpress.net", "thanhnien.vn", "vietnamnet.vn",
+    "znews.vn", "laodong.vn", "bongdaplus.vn", "nhandan.vn", "baomoi.com", "tienphong.vn",
+    "vov.vn", "vtv.vn", "thethao247.vn", "bongda.com.vn", "24h.com.vn", "soha.vn",
+    "kenh14.vn", "nld.com.vn", "baophapluat.vn", "sggp.org.vn", "plo.vn", "cafef.vn",
+]
+
+
+# ----------------------------------------------------------------- tiện ích
+def _digits_distance(a, b):
+    """Khoảng cách chỉnh sửa (Levenshtein) giữa 2 chuỗi số."""
+    if not a or not b:
+        return 99
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _clean_result_title(t):
+    t = html.unescape(t or "").strip()
+    # bỏ hậu tố tên báo: "... - Báo Dân trí", "... | Tuổi Trẻ Online"
+    t = re.split(r"\s+[-–|]\s+(?=[^-–|]{0,40}$)", t)[0]
+    return t.strip()
+
+
+def _url_id(url):
+    m = re.search(r"(\d{14,19})(?:\.[a-z]+)?/?$", url.split("?")[0])
+    return m.group(1) if m else ""
+
+
+def _looks_like_article(url):
+    path = urlparse(url).path
+    if path in ("", "/"):
+        return False
+    if re.search(r"/(tag|tags|topic|chu-de|tim-kiem|search)/", path) or re.search(r"-tag\d+|/tag/", path):
+        return False
+    return bool(re.search(r"\.(htm|html|chn|epi|ldo|vnp)$", path) or re.search(r"\d{6,}", path))
+
+
+def _domain(url):
+    return urlparse(url).netloc.lower().replace("www.", "")
+
+
+# ----------------------------------------------------------------- backend tìm kiếm
+def _search_google_cse(q, n=10):
+    key, cx = os.getenv("GOOGLE_API_KEY"), os.getenv("GOOGLE_CSE_ID")
+    if not (key and cx):
+        return None
+    r = requests.get("https://www.googleapis.com/customsearch/v1",
+                     params={"key": key, "cx": cx, "q": q, "num": min(n, 10), "hl": "vi", "gl": "vn"},
+                     timeout=TIMEOUT)
+    r.raise_for_status()
+    return [{"url": it["link"], "title": it.get("title", ""), "snippet": it.get("snippet", "")}
+            for it in r.json().get("items", [])]
+
+
+def _search_ddgs(q, n=10):
+    try:
+        from ddgs import DDGS
+    except ImportError:
+        try:
+            from duckduckgo_search import DDGS
+        except ImportError:
+            return None
+    with DDGS() as d:
+        res = d.text(q, region="vn-vi", max_results=n)
+    return [{"url": x.get("href") or x.get("url"), "title": x.get("title", ""),
+             "snippet": x.get("body", "")} for x in (res or []) if (x.get("href") or x.get("url"))]
+
+
+def _search_ddg_html(q, n=10):
+    r = requests.post("https://html.duckduckgo.com/html/", data={"q": q, "kl": "vn-vi"},
+                      headers=HEADERS, timeout=TIMEOUT)
+    r.raise_for_status()
+    out = []
+    for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', r.text, re.S):
+        href, title = m.group(1), re.sub(r"<[^>]+>", "", m.group(2))
+        if "uddg=" in href:
+            href = unquote(parse_qs(urlparse(href).query).get("uddg", [href])[0])
+        snip = ""
+        tail = r.text[m.end():m.end() + 1500]
+        sm = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', tail, re.S)
+        if sm:
+            snip = re.sub(r"<[^>]+>", "", sm.group(1))
+        out.append({"url": href, "title": html.unescape(title), "snippet": html.unescape(snip)})
+        if len(out) >= n:
+            break
+    return out
+
+
+def web_search(query, n=10, log=None):
+    """Thử lần lượt các backend, trả về list {url,title,snippet}."""
+    errors = []
+    for name, fn in (("google_cse", _search_google_cse), ("ddgs", _search_ddgs),
+                     ("ddg_html", _search_ddg_html)):
+        try:
+            res = fn(query, n)
+            if res:
+                return res, name
+            if res is None:
+                continue
+        except Exception as e:  # mạng lỗi, bị chặn, hết hạn mức...
+            errors.append(f"{name}: {type(e).__name__}: {str(e)[:80]}")
+    if log is not None:
+        log.extend(errors)
+    return [], None
+
+
+# ----------------------------------------------------------------- tải & kiểm chứng trang
+def fetch_page(url):
+    """Trả về {ok, title, text, final_url}. Không ném lỗi."""
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=TIMEOUT, allow_redirects=True)
+        if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
+            return {"ok": False}
+        r.encoding = r.encoding or "utf-8"
+        doc = r.text
+        title = ""
+        m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', doc, re.I) \
+            or re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title', doc, re.I) \
+            or re.search(r"<title[^>]*>(.*?)</title>", doc, re.S | re.I) \
+            or re.search(r"<h1[^>]*>(.*?)</h1>", doc, re.S | re.I)
+        if m:
+            title = html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip()
+        canon = re.search(r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\']([^"\']+)', doc, re.I)
+        body = re.sub(r"(?is)<(script|style|noscript|header|footer|nav)[^>]*>.*?</\1>", " ", doc)
+        text = html.unescape(re.sub(r"<[^>]+>", " ", body))
+        return {"ok": True, "title": _clean_result_title(title), "text": text[:60000],
+                "final_url": r.url, "canonical": canon.group(1) if canon else ""}
+    except Exception:
+        return {"ok": False}
+
+
+def _body_overlap(ocr_body, page_text):
+    """Tỉ lệ từ đặc trưng (>=5 ký tự không dấu) của thân bài OCR có mặt trong trang web."""
+    words = {w for w in norm_key(ocr_body) if len(w) >= 5 and not w.isdigit()}
+    if len(words) < 5:
+        return 0.0
+    page = set(norm_key(page_text))
+    hit = 0
+    for w in words:
+        if w in page:
+            hit += 1
+    return hit / len(words)
+
+
+# ----------------------------------------------------------------- link dựng từ URL in trên trang
+def candidates_from_page_url(url_info, source):
+    """Từ domain/slug/ID OCR được ở chân trang, dựng các link khả dĩ."""
+    out = []
+    dom, ident, slug = url_info.get("domain"), url_info.get("id"), url_info.get("slug")
+    if not dom or not ident:
+        return out
+    if dom == "dantri.com.vn" and 15 <= len(ident) <= 19:
+        out.append({"url": f"https://dantri.com.vn/print-{ident}.htm", "why": "link bản in dựng từ ID in trên trang",
+                    "id": ident})
+    if dom == "tuoitre.vn":
+        if slug:
+            out.append({"url": f"https://tuoitre.vn/print/{slug}-{ident}.htm",
+                        "why": "link bản in dựng từ URL in trên trang", "id": ident})
+            canon_id = "20" + ident[3:] if ident.startswith("100") and len(ident) == 18 else ident
+            out.append({"url": f"https://tuoitre.vn/{slug}-{canon_id}.htm",
+                        "why": "link gốc dựng từ slug + ID in trên trang", "id": canon_id})
+    elif slug:
+        out.append({"url": f"https://{dom}/{slug}-{ident}.htm", "why": "dựng từ URL in trên trang", "id": ident})
+    return out
+
+
+# ----------------------------------------------------------------- hàm chính
+def find_article_links(article, keywords, verify=True, max_verify=4, use_network=True):
+    """
+    article : dict từ core.article.parse_article
+    keywords: dict từ core.keywords.extract_keywords
+    Trả về {"best": {...}|None, "results": [...], "queries": [...], "backend": str, "notes": [...]}
+    """
+    notes, queries = [], []
+    title = article.get("title", "")
+    dom = article.get("source_domain")
+    url_info = article.get("url", {}) or {}
+    ocr_id = url_info.get("id") or ""
+    kw_list = [k["keyword"] for k in keywords.get("keywords", [])]
+    body = article.get("body", "")
+
+    if not use_network:
+        return {"best": None, "results": [], "queries": [], "backend": None,
+                "notes": ["Tắt tìm kiếm mạng."]}
+
+    # ---- 1. truy vấn
+    ents = " ".join(keywords.get("entities", [])[:2])
+    if title:
+        if dom:
+            queries.append(f'"{title}" site:{dom}')
+        queries.append(f"{title} {dom.split('.')[0] if dom else ''}".strip())
+    if ocr_id and dom == "dantri.com.vn":
+        queries.append(f"dantri.com.vn {ocr_id}")
+    if kw_list:
+        queries.append(" ".join(kw_list[:4]) + (f" site:{dom}" if dom else ""))
+    if ents and title:
+        queries.append(f"{ents} {' '.join(norm_key(title)[:6])}")
+    seen_q, uniq_q = set(), []
+    for q in queries:
+        if q not in seen_q:
+            seen_q.add(q)
+            uniq_q.append(q)
+    queries = uniq_q[:4]
+
+    # ---- 2. gom kết quả
+    pool, backend = {}, None
+    for q in queries:
+        res, b = web_search(q, 10, notes)
+        backend = backend or b
+        for r in res:
+            u = r["url"].split("#")[0]
+            if u not in pool:
+                pool[u] = {**r, "url": u, "queries": [q]}
+            else:
+                pool[u]["queries"].append(q)
+    for c in candidates_from_page_url(url_info, article.get("source")):
+        if c["url"] not in pool:
+            pool[c["url"]] = {"url": c["url"], "title": "", "snippet": "", "queries": [], "from_page": c["why"],
+                              "page_id": c["id"]}
+    if not pool:
+        notes.append("Không lấy được kết quả tìm kiếm (kiểm tra kết nối Internet / cài `ddgs`).")
+
+    # ---- 3. chấm điểm sơ bộ
+    scored = []
+    for u, r in pool.items():
+        rt = _clean_result_title(r.get("title", ""))
+        t_sim = token_sim(title, rt) if (title and rt) else 0.0
+        blob = f"{rt} {r.get('snippet', '')}"
+        kw_cov = 0.0
+        if kw_list:
+            top = kw_list[:6]
+            kw_cov = sum(1 for k in top if all(w in set(norm_key(blob)) for w in norm_key(k))) / len(top)
+        d = _domain(u)
+        d_bonus = 0.10 if dom and d.endswith(dom) else (0.03 if any(d.endswith(x) for x in NEWS_DOMAINS) else 0.0)
+        rid = _url_id(u)
+        id_bonus = 0.0
+        if ocr_id and rid:
+            dist = _digits_distance(ocr_id[-len(rid):] if len(ocr_id) > len(rid) else ocr_id, rid)
+            id_bonus = 0.30 if dist <= 1 else 0.22 if dist <= 3 else 0.08 if ocr_id[:8] == rid[:8] else 0.0
+        if r.get("from_page"):
+            id_bonus = max(id_bonus, 0.15)
+        penalty = 0.0 if _looks_like_article(u) else 0.25
+        score = 0.60 * t_sim + 0.25 * kw_cov + d_bonus + id_bonus - penalty
+        scored.append({
+            "url": u, "title": rt, "snippet": r.get("snippet", ""), "domain": d,
+            "title_similarity": round(t_sim, 2), "keyword_coverage": round(kw_cov, 2),
+            "id_bonus": round(id_bonus, 2), "score": round(min(max(score, 0.0), 1.0), 3),
+            "from_page_url": r.get("from_page"), "verified": False,
+        })
+    scored.sort(key=lambda x: -x["score"])
+
+    # ---- 4. kiểm chứng top-N bằng cách mở trang
+    if verify and scored:
+        for item in scored[:max_verify]:
+            pg = fetch_page(item["url"])
+            if not pg.get("ok"):
+                item["fetch"] = "không mở được"
+                continue
+            p_sim = token_sim(title, pg["title"]) if title and pg["title"] else 0.0
+            overlap = _body_overlap(body, pg["text"])
+            v = 0.50 * p_sim + 0.40 * overlap + 0.10 * min(1.0, item["id_bonus"] / 0.30)
+            item.update({
+                "verified": True, "page_title": pg["title"], "page_title_similarity": round(p_sim, 2),
+                "body_overlap": round(overlap, 2), "fetch": "ok",
+                "canonical": pg.get("canonical") or pg.get("final_url"),
+                "score": round(min(1.0, 0.30 * item["score"] + 0.70 * v), 3),
+            })
+            if item["title"] == "" and pg["title"]:
+                item["title"] = pg["title"]
+        scored.sort(key=lambda x: -x["score"])
+
+    for it in scored:
+        s = it["score"]
+        it["confidence"] = ("Rất cao" if s >= 0.80 else "Cao" if s >= 0.60
+                            else "Trung bình" if s >= 0.40 else "Thấp - cần kiểm tra")
+    results = scored[:8]
+    best = results[0] if results and results[0]["score"] >= 0.25 else None
+    return {"best": best, "results": results, "queries": queries, "backend": backend, "notes": notes}

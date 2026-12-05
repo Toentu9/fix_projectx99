@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCR báo thể thao</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; margin: 0; background: #f4f5f7; color: #222; }
+  header { background: #1b3a5c; color: #fff; padding: 14px 20px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .85; }
+  main { max-width: 1100px; margin: 18px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #dde1e6; border-radius: 6px; padding: 14px 16px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 16px; color: #1b3a5c; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
+  .col { flex: 1 1 320px; min-width: 0; }
+  button { background: #1b3a5c; color: #fff; border: 0; padding: 9px 18px; border-radius: 4px; font-size: 14px; cursor: pointer; }
+  button:disabled { background: #8a97a6; cursor: wait; }
+  img.preview { max-width: 100%; border: 1px solid #ccc; border-radius: 4px; }
+  textarea { width: 100%; height: 260px; box-sizing: border-box; font-family: Consolas, monospace; font-size: 13px; }
+  table.kv td { padding: 3px 8px 3px 0; vertical-align: top; font-size: 14px; }
+  table.kv td:first-child { color: #666; white-space: nowrap; }
+  .chip { display: inline-block; background: #e6eef7; border: 1px solid #b9cde4; color: #1b3a5c; border-radius: 14px;
+          padding: 3px 10px; margin: 3px 4px 3px 0; font-size: 14px; }
+  .chip small { color: #6b7b8c; margin-left: 4px; }
+  .chip.sport { background: #e5f4e8; border-color: #aed6b6; }
+  .link { border-top: 1px solid #eee; padding: 8px 0; }
+  .link:first-child { border-top: 0; }
+  .link a { color: #0b57d0; word-break: break-all; font-size: 14px; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; color: #fff; margin-left: 6px; }
+  .b-high { background: #1e8e3e; } .b-mid { background: #e8a600; } .b-low { background: #c5221f; }
+  .muted { color: #666; font-size: 12.5px; }
+  .best { background: #f0f8f1; border: 1px solid #b7dfc0; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; }
+  #error { color: #c5221f; margin-top: 10px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OCR báo thể thao</h1>
+  <p>Ảnh chụp trang báo &rarr; văn bản &rarr; từ khóa &rarr; link bài báo gốc</p>
+</header>
+
+<main>
+  <div class="card">
+    <h2>1. Chọn ảnh</h2>
+    <input type="file" id="file" accept="image/*">
+    <label style="margin-left:14px"><input type="checkbox" id="chkSearch" checked> Tìm link bài báo (cần Internet)</label>
+    <label style="margin-left:10px"><input type="checkbox" id="chkVerify" checked> Mở thử link để kiểm chứng</label>
+    <button id="btn" style="margin-left:14px">Phân tích</button>
+    <div id="status" class="muted" style="margin-top:8px"></div>
+    <div id="error"></div>
+    <div style="margin-top:10px"><img id="orig" class="preview hidden" style="max-height:260px"></div>
+  </div>
+
+  <div id="result" class="hidden">
+    <div class="card">
+      <h2>2. Link bài báo liên quan nhất</h2>
+      <div id="links"></div>
+    </div>
+
+    <div class="card">
+      <h2>3. Từ khóa chính</h2>
+      <div id="keywords"></div>
+      <div class="muted" style="margin-top:6px">Xanh lá = thuật ngữ/giải đấu thể thao; xanh dương = tên riêng và cụm từ khóa trong bài. Số nhỏ là điểm liên quan.</div>
+    </div>
+
+    <div class="row">
+      <div class="col">
+        <div class="card">
+          <h2>4. Thông tin bài báo</h2>
+          <table class="kv" id="info"></table>
+        </div>
+        <div class="card">
+          <h2>Văn bản trích xuất</h2>
+          <textarea id="text" readonly></textarea>
+        </div>
+      </div>
+      <div class="col">
+        <div class="card">
+          <h2>Ảnh sau khi chỉnh sửa</h2>
+          <img id="page" class="preview">
+          <div class="muted" id="proc" style="margin-top:6px"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$('file').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  $('orig').src = URL.createObjectURL(f);
+  $('orig').classList.remove('hidden');
+});
+
+function badge(conf) {
+  const cls = conf.startsWith('Rất') || conf === 'Cao' ? 'b-high' : conf === 'Trung bình' ? 'b-mid' : 'b-low';
+  return `<span class="badge ${cls}">${esc(conf)}</span>`;
+}
+
+function renderLinks(L) {
+  const box = $('links');
+  let h = '';
+  if (!L.results || !L.results.length) {
+    h = '<div class="muted">Chưa có kết quả tìm kiếm. ' + esc((L.notes || []).join(' | ')) + '</div>';
+  } else {
+    L.results.forEach((r, i) => {
+      const t = esc(r.page_title || r.title || '(không có tiêu đề)');
+      const detail = [
+        `điểm ${r.score}`,
+        `giống tiêu đề ${Math.round((r.page_title_similarity ?? r.title_similarity) * 100)}%`,
+        r.body_overlap !== undefined ? `trùng nội dung ${Math.round(r.body_overlap * 100)}%` : null,
+        r.from_page_url ? esc(r.from_page_url) : null,
+        r.fetch === 'không mở được' ? 'không mở được trang' : null
+      ].filter(Boolean).join(' · ');
+      const inner = `<div><b>${t}</b>${badge(r.confidence)}</div>
+        <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a>
+        <div class="muted">${detail}</div>`;
+      h += (i === 0 && L.best) ? `<div class="best">&#9733; Khớp nhất<br>${inner}</div>` : `<div class="link">${inner}</div>`;
+    });
+  }
+  if (L.queries && L.queries.length) {
+    h += `<div class="muted" style="margin-top:8px">Truy vấn đã dùng (${esc(L.backend || 'không có backend')}): ${L.queries.map(esc).join(' &nbsp;|&nbsp; ')}</div>`;
+  }
+  if (L.notes && L.notes.length && L.results.length) h += `<div class="muted">${L.notes.map(esc).join('<br>')}</div>`;
+  box.innerHTML = h;
+}
+
+$('btn').addEventListener('click', async () => {
+  const f = $('file').files[0];
+  if (!f) { $('error').textContent = 'Hãy chọn một ảnh trước.'; return; }
+  $('error').textContent = '';
+  $('btn').disabled = true;
+  $('result').classList.add('hidden');
+  const t0 = Date.now();
+  const timer = setInterval(() => $('status').textContent = `Đang xử lý... ${Math.round((Date.now() - t0) / 1000)} giây (OCR thường mất 10-30 giây)`, 500);
+  const fd = new FormData();
+  fd.append('image', f);
+  fd.append('search', $('chkSearch').checked ? '1' : '0');
+  fd.append('verify', $('chkVerify').checked ? '1' : '0');
+  try {
+    const res = await fetch('/api/analyze', { method: 'POST', body: fd });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Lỗi không xác định');
+
+    renderLinks(d.links);
+
+    $('keywords').innerHTML = d.keywords.map(k =>
+      `<span class="chip ${k.kind === 'sport' ? 'sport' : ''}">${esc(k.keyword)}<small>${k.score}</small></span>`).join('');
+
+    const a = d.article;
+    const rows = [
+      ['Tiêu đề', a.title], ['Độ tin cậy tiêu đề', a.title_confidence + '%  (' + a.title_method + ')'],
+      ['Tên báo', a.source || '(không rõ)'], ['Ngày đăng', a.date || '(không rõ)'],
+      ['URL in trên trang', a.url_on_page || '(không đọc được)'],
+      ['Từ khóa dùng để tìm', d.search_query]
+    ];
+    $('info').innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('');
+
+    $('text').value = d.full_text;
+    $('page').src = d.page_image;
+    const o = d.orientation;
+    $('proc').textContent = `Đã nắn phẳng trang${o.page_detected ? '' : ' (không tìm thấy mép giấy)'}, xoay ${o.rotate}°` +
+      `${o.mirror ? ', lật gương lại' : ''}, chỉnh nghiêng ${o.skew}°. Thời gian: ` +
+      Object.entries(d.timings).map(([k, v]) => `${k} ${v}s`).join(', ');
+    $('result').classList.remove('hidden');
+    $('status').textContent = `Xong sau ${Math.round((Date.now() - t0) / 1000)} giây.`;
+  } catch (e) {
+    $('error').textContent = 'Lỗi: ' + e.message;
+    $('status').textContent = '';
+  } finally {
+    clearInterval(timer);
+    $('btn').disabled = false;
+  }
+});
+</script>
+</body>
+</html>
