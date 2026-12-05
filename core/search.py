@@ -38,6 +38,18 @@ NEWS_DOMAINS = [
 ]
 
 
+# mạng xã hội / video / từ điển: không phải bài báo gốc
+BLOCKED_DOMAINS = ("facebook.com", "fb.com", "fb.watch", "youtube.com", "youtu.be", "tiktok.com",
+                   "instagram.com", "twitter.com", "x.com", "threads.net", "threads.com", "pinterest.com",
+                   "reddit.com", "wikipedia.org", "zalo.me")
+NEWS_DOMAINS += ["vtcnews.vn", "vietnamplus.vn", "qdnd.vn", "congan.com.vn", "baovanhoa.vn"]
+
+
+def _is_blocked(url):
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in BLOCKED_DOMAINS)
+
+
 # ----------------------------------------------------------------- tiện ích
 def _digits_distance(a, b):
     """Khoảng cách chỉnh sửa (Levenshtein) giữa 2 chuỗi số."""
@@ -278,7 +290,7 @@ def candidates_from_page_url(url_info, source):
 
 
 # ----------------------------------------------------------------- hàm chính
-def find_article_links(article, keywords, verify=True, max_verify=2, use_network=True):
+def find_article_links(article, keywords, verify=True, max_verify=4, use_network=True):
     """
     article : dict từ core.article.parse_article
     keywords: dict từ core.keywords.extract_keywords
@@ -310,6 +322,11 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
         queries.append(f"{ents} {' '.join(norm_key(title)[:6])}")
     if kw_list:     # truy vấn ngắn, không giới hạn tên miền: dễ ra bài liên quan hơn
         queries.append(" ".join(kw_list[:3]))
+    if ocr_id and dom:      # ID in trên trang: bằng chứng mạnh nhất
+        queries.insert(0, f"{ocr_id} {dom}")
+    if not title and body:  # ảnh không có tiêu đề: tìm bằng một câu trong thân bài
+        line = max(body.splitlines()[:8], key=len)
+        queries.insert(0, " ".join(line.split()[:14]))
     seen_q, uniq_q = set(), []
     for q in queries:
         if q not in seen_q:
@@ -331,6 +348,8 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
         backend = backend or b
         for r in res:
             u = r["url"].split("#")[0]
+            if _is_blocked(u):
+                continue
             if u not in pool:
                 pool[u] = {**r, "url": u, "queries": [q]}
             else:
@@ -363,6 +382,8 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
             id_bonus = max(id_bonus, 0.15)
         penalty = 0.0 if r.get("source_domain") or _looks_like_article(u) else 0.25
         score = 0.60 * t_sim + 0.25 * kw_cov + d_bonus + id_bonus - penalty
+        if not any(d == x or d.endswith("." + x) for x in NEWS_DOMAINS):
+            score -= 0.15       # ưu tiên các trang báo
         scored.append({
             "url": u, "title": rt, "snippet": r.get("snippet", ""), "domain": d,
             "title_similarity": round(t_sim, 2), "keyword_coverage": round(kw_cov, 2),
@@ -375,7 +396,9 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
     if verify and scored:
         # link Google News chỉ chuyển hướng bằng trình duyệt nên không mở kiểm chứng được
         checkable = [x for x in scored if _domain(x["url"]) != "news.google.com"]
-        for item in checkable[:max_verify]:
+        # luôn kiểm chứng link dựng từ URL in trên trang
+        extra = [x for x in checkable[max_verify:] if x["from_page_url"]]
+        for item in checkable[:max_verify] + extra:
             pg = fetch_page(item["url"])
             if not pg.get("ok"):
                 item["fetch"] = "không mở được"
