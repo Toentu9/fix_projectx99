@@ -293,12 +293,14 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
         queries.append(" ".join(kw_list[:4]) + (f" site:{dom}" if dom else ""))
     if ents and title:
         queries.append(f"{ents} {' '.join(norm_key(title)[:6])}")
+    if kw_list:     # truy vấn ngắn, không giới hạn tên miền: dễ ra bài liên quan hơn
+        queries.append(" ".join(kw_list[:3]))
     seen_q, uniq_q = set(), []
     for q in queries:
         if q not in seen_q:
             seen_q.add(q)
             uniq_q.append(q)
-    queries = uniq_q[:4]
+    queries = uniq_q[:5]
 
     # ---- 2. gom kết quả
     pool, backend = {}, None
