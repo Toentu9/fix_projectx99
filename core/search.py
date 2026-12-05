@@ -97,6 +97,19 @@ def _is_relevant(query, results):
     return any(len(words & set(norm_key(f"{r['title']} {r['snippet']}"))) >= need for r in results)
 
 
+def _search_serper(q, n=10):
+    """Kết quả Google qua Serper.dev (cần biến môi trường SERPER_API_KEY)."""
+    key = os.getenv("SERPER_API_KEY")
+    if not key:
+        return None
+    r = requests.post("https://google.serper.dev/search",
+                      json={"q": q.replace('"', ""), "gl": "vn", "hl": "vi"},
+                      headers={"X-API-KEY": key}, timeout=TIMEOUT)
+    r.raise_for_status()
+    return [{"url": it["link"], "title": it.get("title", ""), "snippet": it.get("snippet", "")}
+            for it in r.json().get("organic", [])[:n]]
+
+
 def _search_tavily(q, n=10):
     """Tavily Search API (cần biến môi trường TAVILY_API_KEY)."""
     key = os.getenv("TAVILY_API_KEY")
@@ -185,7 +198,7 @@ def _search_google_news(q, n=10):
 def web_search(query, n=10, log=None):
     """Hỏi tất cả các nguồn và gộp kết quả, trả về (list {url,title,snippet}, tên các nguồn)."""
     errors, merged, used = [], {}, []
-    for name, fn in (("tavily", _search_tavily), ("google_cse", _search_google_cse),
+    for name, fn in (("serper", _search_serper), ("tavily", _search_tavily), ("google_cse", _search_google_cse),
                      ("ddgs", _search_ddgs), ("google_news", _search_google_news), ("ddg_html", _search_ddg_html)):
         if name == "ddg_html" and merged:   # chỉ dùng làm dự phòng
             continue
@@ -195,6 +208,8 @@ def web_search(query, n=10, log=None):
                 used.append(name)
                 for r in res:
                     merged.setdefault(r["url"], r)
+                if name == "serper":    # đã có kết quả Google: không cần chờ các nguồn miễn phí
+                    break
         except Exception as e:  # mạng lỗi, bị chặn, hết hạn mức...
             errors.append(f"{name}: {type(e).__name__}: {str(e)[:80]}")
     if log is not None:
