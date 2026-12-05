@@ -7,3 +7,4 @@ requests>=2.31
 ddgs>=9.0
 gunicorn>=21.2
 
+streamlit>=1.40
