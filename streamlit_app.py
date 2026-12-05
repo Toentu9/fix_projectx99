@@ -58,22 +58,35 @@ def analyze_image(data):
             "text": text, "seconds": seconds}
 
 
-def manual_search(title):
-    """Nút mở trang tìm kiếm trên trình duyệt của người dùng (không bị chặn IP máy chủ)."""
-    if not title:
+def manual_search(art, kw):
+    """Link mở trang tìm kiếm trên trình duyệt người dùng (không phụ thuộc máy chủ)."""
+    words = " ".join(k["keyword"] for k in kw["keywords"][:4])
+    query = art["title"] or words
+    if not query:
         return
-    q = quote_plus(title)
-    st.caption("Tìm thủ công theo tiêu đề:")
+    st.markdown("**Tìm bài liên quan trên các nguồn** (bấm để mở trang kết quả)")
+    st.caption(f"Từ khóa tìm: {query}")
+    sources = [("Google", ""), ("Google Tin tức", None), ("Dân trí", "dantri.com.vn"),
+               ("Tuổi Trẻ", "tuoitre.vn"), ("VnExpress", "vnexpress.net"),
+               ("Thanh Niên", "thanhnien.vn")]
     cols = st.columns(3)
-    cols[0].link_button("Google", f"https://www.google.com/search?q={q}")
-    cols[1].link_button("Bing", f"https://www.bing.com/search?q={q}")
-    cols[2].link_button("Cốc Cốc", f"https://coccoc.com/search?query={q}")
+    for i, (name, site) in enumerate(sources):
+        if site is None:
+            url = f"https://news.google.com/search?q={quote_plus(query)}&hl=vi&gl=VN&ceid=VN:vi"
+        else:
+            q = f"{query} site:{site}" if site else query
+            url = f"https://www.google.com/search?q={quote_plus(q)}"
+        cols[i % 3].link_button(name, url, use_container_width=True)
+    if words and words != query:
+        st.link_button("Tìm theo từ khóa", f"https://www.google.com/search?q={quote_plus(words)}")
 
 
 def show_links(links):
-    results = [r for r in links["results"] if r["score"] >= 0.25]
+    results = links["results"]
     if not results:
-        st.warning("Không tìm thấy bài báo phù hợp.")
+        st.warning("Máy chủ chưa lấy được bài nào tự động. Hãy dùng các nút tìm bên dưới.")
+    elif results[0]["score"] < 0.25:
+        st.warning("Chỉ tìm được các bài có thể liên quan, độ tin cậy thấp.")
     with st.expander("Truy vấn đã dùng"):
         st.text("\n".join(links["queries"]) or "(không có)")
         st.text(f"Nguồn tìm kiếm: {links['backend'] or 'không có'}")
@@ -130,7 +143,7 @@ art = res["art"]
 if links is not None:
     st.subheader("Link bài báo liên quan nhất")
     show_links(links)
-    manual_search(art["title"])
+    manual_search(art, res["kw"])
 
 st.subheader("Từ khóa chính")
 st.text(", ".join(k["keyword"] for k in res["kw"]["keywords"]) or "(không có)")
