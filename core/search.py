@@ -88,6 +88,13 @@ def _search_google_cse(q, n=10):
             for it in r.json().get("items", [])]
 
 
+def _is_relevant(query, results):
+    """Có ít nhất 1 kết quả chứa từ 3 từ của truy vấn trở lên (loại kết quả rác kiểu từ điển)."""
+    words = set(norm_key(re.sub(r"site:\S+", " ", query)))
+    need = min(3, len(words))
+    return any(len(words & set(norm_key(f"{r['title']} {r['snippet']}"))) >= need for r in results)
+
+
 def _search_ddgs(q, n=10):
     """Thư viện ddgs: thử lần lượt nhiều nguồn (Bing, Brave, Yahoo, Google, DuckDuckGo)
     vì IP máy chủ đám mây (Codespaces...) hay bị DuckDuckGo từ chối."""
@@ -114,7 +121,7 @@ def _search_ddgs(q, n=10):
                 continue
             out = [{"url": x.get("href") or x.get("url"), "title": x.get("title", ""),
                     "snippet": x.get("body", "")} for x in (res or []) if (x.get("href") or x.get("url"))]
-            if out:
+            if out and _is_relevant(q, out):
                 return out
     if last_err:
         raise last_err
