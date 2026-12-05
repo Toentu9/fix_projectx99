@@ -1,0 +1,5 @@
+.git
+__pycache__/
+*.pyc
+data/
+ket_qua_37_anh.csv
