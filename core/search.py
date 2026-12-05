@@ -15,6 +15,7 @@ import os
 import re
 import html
 import time
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from urllib.parse import urlparse, parse_qs, unquote
@@ -163,11 +164,29 @@ def _search_ddg_html(q, n=10):
     return out
 
 
+def _search_google_news(q, n=10):
+    """Google News RSS: không cần API key. Link trả về là link chuyển hướng của Google News."""
+    r = requests.get("https://news.google.com/rss/search",
+                     params={"q": q.replace('"', ""), "hl": "vi", "gl": "VN", "ceid": "VN:vi"},
+                     headers=HEADERS, timeout=TIMEOUT)
+    r.raise_for_status()
+    out = []
+    for it in ET.fromstring(r.content).iter("item"):
+        src = it.find("source")
+        item = {"url": it.findtext("link", ""), "title": it.findtext("title", ""), "snippet": "",
+                "source_domain": _domain(src.get("url", "")) if src is not None else ""}
+        if item["url"] and _is_relevant(q, [item]):
+            out.append(item)
+        if len(out) >= n:
+            break
+    return out
+
+
 def web_search(query, n=10, log=None):
     """Hỏi tất cả các nguồn và gộp kết quả, trả về (list {url,title,snippet}, tên các nguồn)."""
     errors, merged, used = [], {}, []
     for name, fn in (("tavily", _search_tavily), ("google_cse", _search_google_cse),
-                     ("ddgs", _search_ddgs), ("ddg_html", _search_ddg_html)):
+                     ("ddgs", _search_ddgs), ("google_news", _search_google_news), ("ddg_html", _search_ddg_html)):
         if name == "ddg_html" and merged:   # chỉ dùng làm dự phòng
             continue
         try:
@@ -316,7 +335,7 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
         if kw_list:
             top = kw_list[:6]
             kw_cov = sum(1 for k in top if all(w in set(norm_key(blob)) for w in norm_key(k))) / len(top)
-        d = _domain(u)
+        d = r.get("source_domain") or _domain(u)
         d_bonus = 0.10 if dom and d.endswith(dom) else (0.03 if any(d.endswith(x) for x in NEWS_DOMAINS) else 0.0)
         rid = _url_id(u)
         id_bonus = 0.0
@@ -325,7 +344,7 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
             id_bonus = 0.30 if dist <= 1 else 0.22 if dist <= 3 else 0.08 if ocr_id[:8] == rid[:8] else 0.0
         if r.get("from_page"):
             id_bonus = max(id_bonus, 0.15)
-        penalty = 0.0 if _looks_like_article(u) else 0.25
+        penalty = 0.0 if r.get("source_domain") or _looks_like_article(u) else 0.25
         score = 0.60 * t_sim + 0.25 * kw_cov + d_bonus + id_bonus - penalty
         scored.append({
             "url": u, "title": rt, "snippet": r.get("snippet", ""), "domain": d,
@@ -337,7 +356,9 @@ def find_article_links(article, keywords, verify=True, max_verify=2, use_network
 
     # ---- 4. kiểm chứng top-N bằng cách mở trang
     if verify and scored:
-        for item in scored[:max_verify]:
+        # link Google News chỉ chuyển hướng bằng trình duyệt nên không mở kiểm chứng được
+        checkable = [x for x in scored if _domain(x["url"]) != "news.google.com"]
+        for item in checkable[:max_verify]:
             pg = fetch_page(item["url"])
             if not pg.get("ok"):
                 item["fetch"] = "không mở được"
